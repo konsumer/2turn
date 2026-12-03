@@ -1,7 +1,7 @@
 {
-  "name": "FOMA",
+  "name": "2 TURN",
   "version": "0.1",
-  "identity": "FM-1_95",
+  "identity": "FM-1_24",
   "options": {
     "usb_audio": true,
     "trs_midi": true,

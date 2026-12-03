@@ -186,7 +186,7 @@ void setup(void) {
   }
   wave = saved.wave &= 3;
   clear(BLACK);
-  draw_centered(20, "FOMA", ACCENT, FONT_BIG);
+  draw_centered(20, "2 TURN", ACCENT, FONT_BIG);
   draw_centered(56, "a synth to start from", DIM, FONT_SMALL);
   draw_status();
   for (int k = 0; k < 4; k++) {
