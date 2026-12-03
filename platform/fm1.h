@@ -197,6 +197,8 @@ const int32_t *audio_in(void);
  * into a ring. The sender waits while it's full, so nothing is lost. From loop(), or audio(), not both */
 uint32_t stream_ready(void);                /* bytes waiting */
 uint32_t stream_read(void *to, uint32_t n); /* up to n of them (whole words): how many */
+int stream_send(const void *p);             /* 64 bytes back: 0 taken, -1 the last ones are still going */
+int stream_on(void);                        /* the other end is there */
 #endif
 
 /* ---- settings: up to SETTINGS_MAX bytes that survive power-off (three 4 KiB flash sectors, less a header). Saving stalls the sound for
@@ -209,6 +211,7 @@ int settings_save(const void *p, uint32_t n);
 /* ---- helpers for sound without floats */
 int32_t sine(uint32_t phase);          /* a full cycle over 2^32 -> -32767..32767 */
 uint32_t note_inc(int note);           /* phase step per frame of a MIDI note (0..127) at SAMPLE_RATE */
+void publish(void);                    /* what loop() wrote so far is there for audio(), before what it writes next */
 uint32_t random32(void);               /* xorshift */
 void format_int(char *buf, int32_t v); /* decimal, buf of 12 */
 void print(const char *s);             /* to the emulator's console (nothing on the FM-1) */

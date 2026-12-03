@@ -284,4 +284,8 @@ void web_render(uint32_t n) { /* n frames (<= 1024) into out_l / out_r */
 #if FOMA_STREAM /* nothing streams into the emulator yet */
 uint32_t stream_ready(void) { return 0; }
 uint32_t stream_read(void *to, uint32_t n) { return (void)to, (void)n, 0; }
+int stream_send(const void *p) { return (void)p, -1; }
+int stream_on(void) { return 0; }
 #endif
+
+void publish(void) {}

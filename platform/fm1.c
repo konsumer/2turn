@@ -299,10 +299,24 @@ uint32_t stream_read(void *to, uint32_t n) {
   st_r = r + n;
   return n * 4u;
 }
+int stream_send(const void *p) {
+  const uint32_t *w = p;
+  if (st_tx || usb.config != 1u) {
+    return -1;
+  }
+  for (uint32_t k = 0; k < 16u; k++) {
+    ep2tx[k] = w[k];
+  }
+  RING_PUBLISH();
+  st_tx = 1;
+  return 0;
+}
+int stream_on(void) { return usb.config == 1u && !usb.suspended; }
 #endif
 
 /* ---- time */
 uint32_t millis(void) { return fm1_ms; }
+void publish(void) { RING_PUBLISH(); }
 uint32_t micros(void) { return fm1_micros(); }
 
 /* ---- the panel, as seen by one pass of loop() */
