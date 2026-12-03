@@ -18,6 +18,9 @@
 #ifndef FOMA_USB_AUDIO
 #define FOMA_USB_AUDIO 0
 #endif
+#ifndef FOMA_STREAM
+#define FOMA_STREAM 0
+#endif
 #ifndef MIDI_RT
 #define MIDI_RT(status, source) 0                      /* 0: not taken, into the ring */
 #endif
@@ -30,6 +33,15 @@ enum { S_FADDR = 0, S_POWER = 1, S_INTRTX1 = 2, S_INTRTX2 = 3, S_INTRRX1 = 4, S_
 static uint8_t ep0buf[64 + 4] __attribute__((aligned(4)));
 static uint8_t ep1tx[64] __attribute__((aligned(4)));
 static uint8_t ep1rx[64 + 4] __attribute__((aligned(4)));
+
+#if FOMA_STREAM
+/* the stream (fm1.h): EP2 OUT, bulk. st_poll (TIMER5, 10 kHz, also nested in the render) takes a packet into the ring,
+ * or leaves it while there's no room: the host is NAKed until there is */
+#define ST_N 8192u               /* words: 32 KiB; a power of two */
+static uint32_t st_ring[ST_N] POOL;
+static volatile uint32_t st_w, st_r;
+static uint32_t ep2rx[17] __attribute__((aligned(4)));
+#endif
 
 #if FOMA_USB_AUDIO
 /* USB audio from the host: the packets in a ring (16-bit L | R << 16), read by usb_audio_take at the I2S clock */
@@ -100,9 +112,9 @@ static void midi_out_event(uint32_t pkt)            /* from the audio ISR */
  * bcdDevice: 3.00 MIDI, 3.40 with the audio from the host (hosts cache descriptors per version; Felucca used 3.10
  * .. 3.60 for its own sets) */
 #define UAC_AS_IF 2u
-#define CFG_LEN (101 + 74 * FOMA_USB_AUDIO)
-#define USB_NIF (2 + FOMA_USB_AUDIO)
-#define BCD_LO (0x40 * FOMA_USB_AUDIO)
+#define CFG_LEN (101 + 74 * FOMA_USB_AUDIO + 16 * FOMA_STREAM)
+#define USB_NIF (2 + FOMA_USB_AUDIO + FOMA_STREAM)
+#define BCD_LO (0x40 * FOMA_USB_AUDIO + 0x05 * FOMA_STREAM)
 #ifndef FELUCCA_USB_PID
 #define FELUCCA_USB_PID 0x0001   /* the update loader is 0x0002 */
 #endif
@@ -137,6 +149,10 @@ static const uint8_t CFG_DESC[] = {
                                                         /* type I: 2 ch, 16 bit, 44100 */
     9, 5, 0x04, 0x09, UO_MAXP & 0xFF, UO_MAXP >> 8, 1, 0, 0,   /* EP4 OUT isochronous adaptive, 1 ms */
     7, 0x25, 1, 0x00, 0, 0, 0,                          /* CS endpoint: no controls */
+#endif
+#if FOMA_STREAM
+    9, 4, 2 + FOMA_USB_AUDIO, 0, 1, 0xFF, 0x32, 0x54, 0,
+    7, 5, 0x02, 2, 64, 0, 0,                            /* EP2 OUT bulk */
 #endif
 };
 typedef char cfg_len_ok[sizeof CFG_DESC == CFG_LEN ? 1 : -1];
@@ -245,6 +261,14 @@ static void ep1_config(void)
     sie_wr(S_RXCSR2, 0);
     sie_wr(S_INTRRX1E, 0x02);
     fm1_usb_ep_enable(1u << 1);
+#if FOMA_STREAM
+    fm1_usb_ep_rxbuf(2, ep2rx);
+    sie_wr(S_INDEX, 2);
+    sie_wr(S_RXMAXP, 0xFF);
+    sie_wr(S_RXCSR1, 0x90);
+    sie_wr(S_RXCSR2, 0);
+    fm1_usb_ep_enable(1u << 2);
+#endif
 #if FOMA_USB_AUDIO
     fm1_usb_ep4_rxbuf(ep4rx);
     sie_wr(S_INDEX, 4);
@@ -381,7 +405,7 @@ static void ep0_service(void)
         e0_send(zero2, 1, wlength);
         return;
     case 0x0201: {                                      /* CLEAR_FEATURE(ENDPOINT_HALT): data toggle reset */
-        uint32_t ep = s[4] & 0x0Fu, last = 1u;
+        uint32_t ep = s[4] & 0x0Fu, last = 1u + FOMA_STREAM;
 #if FOMA_USB_AUDIO
         if (wvalue == 0 && s[4] == 0x04u)
             goto ack;                                   /* isochronous: no halt, no toggle */
@@ -729,6 +753,28 @@ static __attribute__((noinline)) int usb_audio_take(int32_t *d, uint32_t n)
     uo_r = r + (pos >> 16);
     uo.pos = pos & 0xFFFFu;
     return 1;
+}
+#endif
+
+#if FOMA_STREAM
+static void st_poll(void)
+{
+    uint32_t csr, n, i, w = st_w;
+    if (!usb.up || usb.config != 1u || ST_N - (w - st_r) < 16u)
+        return;
+    sie_wr(S_INDEX, 2);
+    csr = sie_rd(S_RXCSR1);
+    if (!(csr & 1u))
+        return;
+    n = sie_rd(S_RXCOUNT1);
+    if (n > 64u)
+        n = 64u;
+    fm1_usb_rx_sync();
+    for (i = 0; i < n / 4u; i++)
+        st_ring[(w + i) % ST_N] = ep2rx[i];
+    RING_PUBLISH();
+    st_w = w + n / 4u;
+    sie_wr(S_RXCSR1, ((csr & ~0x64u) | 0x10u) & 0xFFu);   /* released, as ep1_rx does */
 }
 #endif
 

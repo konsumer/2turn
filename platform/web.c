@@ -280,3 +280,8 @@ void web_render(uint32_t n) { /* n frames (<= 1024) into out_l / out_r */
     out_r[k] = ring[i + 1u];
   }
 }
+
+#if FOMA_STREAM /* nothing streams into the emulator yet */
+uint32_t stream_ready(void) { return 0; }
+uint32_t stream_read(void *to, uint32_t n) { return (void)to, (void)n, 0; }
+#endif

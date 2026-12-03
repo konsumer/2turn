@@ -25,6 +25,9 @@
 #ifndef FOMA_BLUETOOTH
 #define FOMA_BLUETOOTH 0 /* bluetooth: BLE MIDI, bt_*() / ble_*() (and audio from a phone: the "mvave" platform) */
 #endif
+#ifndef FOMA_STREAM
+#define FOMA_STREAM 0 /* stream: data from fm1buddy or a computer over USB, fast: stream_read() */
+#endif
 /* FOMA_MVAVE: 1 when built on M-VAVE's FM1 SDK ("platform": "mvave" in firmware.json), else Felucca's platform */
 #ifndef FOMA_MVAVE
 #define FOMA_MVAVE 0
@@ -187,6 +190,13 @@ const int32_t *bt_audio_in(void); /* in audio(): this block from Bluetooth (as a
  * In audio(): this block's frames, L R L R ..., +-32767 (process it, record it, add it to out), or 0 when nothing
  * plays. The platform doesn't play it itself */
 const int32_t *audio_in(void);
+#endif
+
+#if FOMA_STREAM
+/* ---- a stream of data in over USB (stream): a bulk endpoint of its own (interface class FF, subclass 32, protocol 54),
+ * into a ring. The sender waits while it's full, so nothing is lost. From loop(), or audio(), not both */
+uint32_t stream_ready(void);                /* bytes waiting */
+uint32_t stream_read(void *to, uint32_t n); /* up to n of them (whole words): how many */
 #endif
 
 /* ---- settings: up to SETTINGS_MAX bytes that survive power-off (three 4 KiB flash sectors, less a header). Saving stalls the sound for

@@ -286,6 +286,21 @@ void midi_send(uint8_t status, uint8_t d1, uint8_t d2) {
   irq_restore(f);
 }
 
+#if FOMA_STREAM
+uint32_t stream_ready(void) { return (st_w - st_r) * 4u; }
+uint32_t stream_read(void *to, uint32_t n) {
+  uint32_t *d = to, r = st_r, k = st_w - r;
+  n = n / 4u < k ? n / 4u : k;
+  RING_PUBLISH();
+  for (k = 0; k < n; k++) {
+    d[k] = st_ring[(r + k) % ST_N];
+  }
+  RING_PUBLISH();
+  st_r = r + n;
+  return n * 4u;
+}
+#endif
+
 /* ---- time */
 uint32_t millis(void) { return fm1_ms; }
 uint32_t micros(void) { return fm1_micros(); }
@@ -367,6 +382,9 @@ void fm1_timer5_irq(void) {
   if (++sub == 10u) {
     sub = 0;
   }
+#if FOMA_STREAM
+  st_poll();
+#endif
   if (in_audio) { /* (the audio from the host keeps coming, and a clock on the TRS jack keeps its time) */
 #if FOMA_USB_AUDIO
     if (usb_due) {

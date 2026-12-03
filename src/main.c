@@ -1,288 +1,148 @@
-/* Your firmware. Change anything; `./fm1 dev` rebuilds it and the emulator reloads on save.
- *
- *   keys        4 voices, also sent over USB-MIDI
- *   OCT- OCT+   the octave (kept in flash)
- *   PRESETS     the waveform: sine, triangle, saw, square
- *   KNOB1..4    a value each, 0..127, on the screen (yours to use)
- *   USB-MIDI    notes in play too (and the TRS jack's)
- *   PLAY        starts / stops a 120 BPM MIDI clock, sent over USB-MIDI; its light blinks on the beat
- *   USB audio   a computer playing to the FM-1 comes out of it
- *   Bluetooth   (the bluetooth option) BLE MIDI notes play too (and on "mvave", a phone playing to the FM-1 comes out of it)
- *
- * What you can call: platform/fm1.h. The rules (no float, keep audio() short): README.md. */
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* 2 TURN, spike 1: how fast can fm1buddy stream to the FM-1, with the sound running?
+ *   PLAY  the counts start again
+ *   REC   a quiet tone on / off (to hear drop-outs)
+ *   SEQ   the work of two stereo ADPCM decks on / off (4 decoders, at any speed), not heard */
 #include "fm1.h"
 
-#define VOICES 4
+static volatile uint8_t tone_on, work_on;
+static volatile uint32_t render_us; /* the longest audio() */
+static uint32_t phase, buf[256];
+static uint32_t seq, bad, total, since, at_second, best_low = 0xFFFFFFFFu, secs, idle;
 
-static struct {
-  volatile uint32_t inc; /* phase step per frame; 0 = free */
-  volatile int32_t gate; /* target level, Q15: 0 = released */
-  int32_t amp;           /* the level now: glides to gate, no clicks */
-  uint32_t phase;
-  uint8_t note;
-} voice[VOICES];
-
-static struct {
-  int8_t octave;
-  uint8_t wave;
-} saved = {0, 0};
-
-static volatile uint8_t wave;
-static const char *const WAVES[] = {"SINE", "TRIANGLE", "SAW", "SQUARE"};
-static int knob[4] = {64, 64, 64, 64}; /* KNOB1..4: nothing uses them yet */
-
-/* ---- the sound: runs in the audio interrupt. Keep it short: no screen, no flash */
-static int32_t osc(uint32_t ph) {
-  switch (wave) {
-    case 1:
-      return (int32_t)((ph >> 31) ? ~ph : ph) / 32768 - 32767;
-    case 2:
-      return (int32_t)ph / 65536;
-    case 3:
-      return (int32_t)ph < 0 ? -20000 : 20000;
-    default:
-      return sine(ph);
-  }
+static void row(int y, const char *what, int32_t v, const char *unit) {
+  char b[12];
+  rect(0, y, SCREEN_W, 16, BLACK);
+  text(4, y, what, RGB(140, 140, 140), FONT_SMALL);
+  format_int(b, v);
+  text(text(110, y, b, WHITE, FONT_SMALL) + 8, y, unit, RGB(140, 140, 140), FONT_SMALL);
 }
 
-static volatile uint8_t beat; /* written by audio(): the clock's beat is on */
-
-void audio(int32_t *out, uint32_t frames) {
-#if FOMA_MIDI_CLOCK
-  static uint8_t tick, running;
-  const clock_event_t *ev;
-  for (int n = clock_events(&ev), i = 0; i < n; i++) { /* 24 ticks a beat: the light is on for the first 6 */
-    if (ev[i].what == CLOCK_START) {
-      running = 1, tick = 0;
-    } else if (ev[i].what == CLOCK_STOP) {
-      running = 0;
-    } else if (ev[i].what == CLOCK_TICK && running) {
-      beat = tick < 6;
-      tick = (uint8_t)((tick + 1) % 24);
-    }
-  }
-  beat &= running;
-#endif
-#if FOMA_USB_AUDIO
-  const int32_t *in = audio_in(); /* the computer's sound, as it comes */
-  for (uint32_t i = 0; in && i < 2 * frames; i++) {
-    out[i] += in[i];
-  }
-#endif
-#if FOMA_BLUETOOTH
-  const int32_t *bt = bt_audio_in(); /* a phone's */
-  for (uint32_t i = 0; bt && i < 2 * frames; i++) {
-    out[i] += bt[i];
-  }
-#endif
-  for (int v = 0; v < VOICES; v++) {
-    int32_t amp = voice[v].amp, gate = voice[v].gate;
-    uint32_t ph = voice[v].phase, inc = voice[v].inc;
-    if (!amp && !gate) {
-      continue;
-    }
-    for (uint32_t i = 0; i < frames; i++) {
-      if (amp < gate) {
-        amp = amp + 48 > gate ? gate : amp + 48; /* attack ~5 ms */
-      } else if (amp > gate) {
-        amp = amp - 6 < gate ? gate : amp - 6; /* release ~45 ms */
-      }
-      ph += inc;
-      int32_t s = (osc(ph) * amp) >> 15;
-      out[2 * i] += s;
-      out[2 * i + 1] += s;
-    }
-    voice[v].phase = ph;
-    voice[v].amp = amp;
-  }
-}
-
-/* ---- notes */
-static void note_on(int note, int velocity) {
-  int pick = 0;
-  for (int v = 0; v < VOICES; v++) { /* the same note, else a silent voice, else the quietest */
-    if (voice[v].note == note && voice[v].gate) {
-      pick = v;
-      break;
-    }
-    if (voice[v].amp + voice[v].gate < voice[pick].amp + voice[pick].gate) {
-      pick = v;
-    }
-  }
-  voice[pick].note = (uint8_t)note;
-  voice[pick].inc = note_inc(note);
-  voice[pick].gate = velocity * 90; /* 127 -> 11430: four voices stay under full scale */
-}
-
-static void note_off(int note) {
-  for (int v = 0; v < VOICES; v++) {
-    if (voice[v].note == note) {
-      voice[v].gate = 0;
-    }
-  }
-}
-
-/* ---- the screen */
-#define ACCENT RGB(255, 170, 60)
-#define DIM RGB(90, 90, 90)
-
-static void draw_centered(int y, const char *s, uint16_t color, int font) {
-  rect(0, y, SCREEN_W, text_height(font), BLACK);
-  text((SCREEN_W - text_width(s, font)) / 2, y, s, color, font);
-}
-
-static void draw_status(void) {
-  char s[24] = "OCTAVE ";
-  format_int(s + 7, saved.octave);
-  draw_centered(134, WAVES[saved.wave], WHITE, FONT_SMALL);
-  draw_centered(154, s, DIM, FONT_SMALL);
-}
-
-static void draw_knob(int k) { /* four columns of 60 px: the label, the value big */
-  static const char *const NAME[4] = {"KNOB1", "KNOB2", "KNOB3", "KNOB4"};
-  char v[12];
-  int x = k * 60;
-  format_int(v, knob[k]);
-  rect(x, 180, 60, 52, BLACK);
-  text(x + (60 - text_width(NAME[k], FONT_SMALL)) / 2, 180, NAME[k], DIM, FONT_SMALL);
-  text(x + (60 - text_width(v, FONT_BIG)) / 2, 198, v, ACCENT, FONT_BIG);
-}
-
-/* detents turned this pass -> steps: a slow turn is 1 a detent, a fast spin up to 4 */
-static int accel(int e, int32_t detents) {
-  static uint32_t last[ENC_COUNT];
-  uint32_t now = millis(), dt = now - last[e];
-  if (!detents) {
-    return 0;
-  }
-  last[e] = now;
-  return detents * (dt < 25 ? 4 : dt < 60 ? 2
-                                          : 1);
-}
-
-static void draw_keys(uint32_t lit) {
-  static const uint8_t BLACK_KEY[12] = {0, 1, 0, 1, 0, 1, 0, 0, 1, 0, 1, 0}; /* from F */
-  int x = 8;
-  for (int k = 0; k < KEY_COUNT; k++) {
-    if (!BLACK_KEY[k % 12]) {
-      rect(x, 80, 13, 50, lit >> k & 1 ? ACCENT : RGB(210, 210, 210));
-      x += 14;
-    }
-  }
-  x = 8;
-  for (int k = 0; k < KEY_COUNT; k++) {
-    if (BLACK_KEY[k % 12]) {
-      rect(x - 5, 80, 9, 30, lit >> k & 1 ? ACCENT : BLACK);
-    } else {
-      x += 14;
-    }
-  }
+static void again(void) {
+  bad = total = secs = idle = 0;
+  render_us = 0;
+  best_low = 0xFFFFFFFFu;
+  since = millis();
+  at_second = 0;
 }
 
 void setup(void) {
-  settings_load(&saved, sizeof saved);
-  if (saved.octave < -2 || saved.octave > 2) {
-    saved.octave = 0;
-  }
-  wave = saved.wave &= 3;
   clear(BLACK);
-  draw_centered(20, "2 TURN", ACCENT, FONT_BIG);
-  draw_centered(56, "a synth to start from", DIM, FONT_SMALL);
-  draw_status();
-  for (int k = 0; k < 4; k++) {
-    draw_knob(k);
-  }
-#if FOMA_MIDI_CLOCK
-  clock_tempo(12000);
-  clock_send(1);
-#endif
-  print("hello from setup()");
+  text(4, 4, "2 TURN", WHITE, FONT_BIG);
+  text(4, 40, "STREAM TEST", RGB(0, 255, 200), FONT_SMALL);
 }
 
 void loop(void) {
-  static uint8_t held[KEY_COUNT];
-  static uint32_t lit_drawn = ~0u, changed_at;
-  static int dirty;
-  int base = KEY_FIRST_NOTE + 12 * saved.octave;
-  uint8_t st, d1, d2;
-
-  for (int k = 0; k < KEY_COUNT; k++) {
-    if (key_pressed(k)) {
-      held[k] = (uint8_t)(base + k); /* a key stops the note it started, whatever the octave is now */
-      note_on(held[k], 100);
-      midi_send(0x90, held[k], 100);
-    }
-    if (key_released(k)) {
-      note_off(held[k]);
-      midi_send(0x80, held[k], 0);
-    }
-  }
-
-  while (midi_read(&st, &d1, &d2)) {
-    if ((st & 0xF0) == 0x90 && d2) {
-      note_on(d1, d2);
-    } else if ((st & 0xF0) == 0x80 || (st & 0xF0) == 0x90) {
-      note_off(d1);
-    }
-  }
-
-  int oct = saved.octave + button_pressed(BTN_OCT_UP) - button_pressed(BTN_OCT_DOWN);
-  int w = (saved.wave + encoder(ENC_PRESETS)) & 3;
-  if ((oct != saved.octave && oct >= -2 && oct <= 2) || w != saved.wave) {
-    saved.octave = (int8_t)(oct < -2 ? -2 : oct > 2 ? 2
-                                                    : oct);
-    wave = saved.wave = (uint8_t)w;
-    draw_status();
-    dirty = 1;
-    changed_at = millis();
-  }
-  for (int k = 0; k < 4; k++) {
-    int v = knob[k] + accel(ENC_KNOB1 + k, encoder(ENC_KNOB1 + k));
-    v = v < 0 ? 0 : v > 127 ? 127
-                            : v;
-    if (v != knob[k]) {
-      knob[k] = v;
-      draw_knob(k);
-    }
-  }
-#if FOMA_BLUETOOTH
-  static uint8_t bt_on; /* BLE MIDI and audio on (the stack may be busy at first: ask until it takes it) */
-  if (!bt_on && bt_enable(BT_MIDI | BT_AUDIO) == 0) {
-    bt_on = 1;
-  }
-#endif
-#if FOMA_MIDI_CLOCK
-  static uint8_t playing;
+  uint32_t n;
   if (button_pressed(BTN_PLAY)) {
-    playing = !playing;
-    playing ? clock_start() : clock_stop();
+    again();
   }
-  led_button(BTN_PLAY, beat);
-#endif
-  led_button(BTN_OCT_DOWN, saved.octave < 0);
-  led_button(BTN_OCT_UP, saved.octave > 0);
+  if (button_pressed(BTN_REC)) {
+    tone_on = !tone_on;
+    led_button(BTN_REC, tone_on);
+  }
+  if (button_pressed(BTN_SEQ)) {
+    work_on = !work_on;
+    led_button(BTN_SEQ, work_on);
+  }
+  /* each 64 bytes: a count from 0, then words made of it. Never more than 16 KiB a pass (loop() stays short) */
+  for (int k = 0; k < 16 && stream_ready() >= sizeof buf && (n = stream_read(buf, sizeof buf)) != 0; k++) {
+    for (uint32_t p = 0; p < n / 64u; p++) {
+      uint32_t *w = buf + p * 16u, ok = 1;
+      if (w[0] == 0 && w[1] == 0xFFFFFFFFu) {
+        again(); /* a new test */
+        seq = 0;
+      }
+      for (uint32_t i = 1; i < 16u; i++) {
+        ok &= w[i] == (i == 1 ? ~w[0] : w[0] * 2654435761u + i);
+      }
+      if (!ok || w[0] != seq) {
+        bad++;
+      }
+      seq = w[0] + 1u;
+    }
+    total += n;
+  }
+  if (millis() - since >= 1000u) {
+    uint32_t ms = millis() - since, kib = (total - at_second) / ms * 1000u / 1024u;
+    since += ms;
+    at_second = total;
+    if (kib) {
+      if (secs++ > 1u && kib < best_low) { /* (not the first, part of a second) */
+        best_low = kib;
+      }
+    } else if (secs) {
+      idle++;
+    }
+    row(68, "speed", (int32_t)kib, "KiB/s");
+    row(86, "slowest", best_low == 0xFFFFFFFFu ? 0 : (int32_t)best_low, "KiB/s");
+    row(104, "needed", 86, "KiB/s");
+    row(128, "seconds", (int32_t)secs, "");
+    row(146, "MiB", (int32_t)(total >> 20), "");
+    row(164, "bad", (int32_t)bad, "packets");
+    row(182, "silent", (int32_t)idle, "s");
+    row(206, "audio", (int32_t)render_us, "us of 5800");
+  }
+}
 
-  uint32_t lit = 0;
-  base = KEY_FIRST_NOTE + 12 * saved.octave;
-  for (int v = 0; v < VOICES; v++) {
-    if (voice[v].gate && voice[v].note >= base && voice[v].note < base + KEY_COUNT) {
-      lit |= 1u << (voice[v].note - base);
+/* ---- the work: IMA ADPCM, as two decks would decode it (made-up data) */
+static const int16_t STEP[89] = {
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+    130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060,
+    1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484,
+    7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767};
+static const int8_t MOVE[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
+static uint8_t data[16384] POOL;
+static struct {
+  uint32_t at, frac;
+  int32_t pred, idx, last;
+} dec[4];
+static volatile int32_t sink;
+
+static void work(uint32_t frames) {
+  for (uint32_t i = 0; i < frames; i++) {
+    int32_t mix = 0;
+    for (uint32_t c = 0; c < 4u; c++) {
+      dec[c].frac += 70779u; /* 8% fast, as a pitch fader's end */
+      while (dec[c].frac >= 65536u) {
+        uint32_t a = dec[c].at++, n = data[(a >> 1) % sizeof data] >> (a & 1u ? 4 : 0) & 15u;
+        int32_t s = STEP[dec[c].idx], d = s >> 3;
+        dec[c].frac -= 65536u;
+        dec[c].last = dec[c].pred;
+        d += n & 4u ? s : 0;
+        d += n & 2u ? s >> 1 : 0;
+        d += n & 1u ? s >> 2 : 0;
+        d = dec[c].pred + (n & 8u ? -d : d);
+        dec[c].pred = d > 32767 ? 32767 : d < -32768 ? -32768
+                                                     : d;
+        d = dec[c].idx + MOVE[n & 7u];
+        dec[c].idx = d < 0 ? 0 : d > 88 ? 88
+                                        : d;
+      }
+      mix += dec[c].last + (((dec[c].pred - dec[c].last) * (int32_t)(dec[c].frac >> 2)) >> 14);
+    }
+    sink = mix;
+  }
+}
+
+void audio(int32_t *out, uint32_t frames) {
+  static uint32_t filled;
+  uint32_t inc = note_inc(57), t = micros();
+  if (filled < sizeof data) { /* a little a block */
+    for (uint32_t k = 0; k < 256u && filled < sizeof data; k++) {
+      data[filled++] = (uint8_t)random32();
     }
   }
-  for (int k = 0; k < KEY_COUNT; k++) {
-    led_key(k, lit >> k & 1);
+  for (uint32_t i = 0; i < frames && tone_on; i++) {
+    int32_t s = sine(phase += inc) / 8;
+    out[2 * i] += s;
+    out[2 * i + 1] += s;
   }
-  if (lit != lit_drawn) { /* draw only what changed */
-    lit_drawn = lit;
-    draw_keys(lit);
+  if (work_on) {
+    work(frames);
   }
-
-  int quiet = 1;
-  for (int v = 0; v < VOICES; v++) {
-    quiet &= !voice[v].gate && !voice[v].amp;
-  }
-  if (dirty && quiet && millis() - changed_at > 2000) { /* saving stalls the sound: wait for silence */
-    settings_save(&saved, sizeof saved);
-    dirty = 0;
+  t = micros() - t;
+  if (t > render_us) {
+    render_us = t;
   }
 }

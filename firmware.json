@@ -1,9 +1,10 @@
 {
   "name": "2 TURN",
-  "version": "0.1",
+  "version": "0.2",
   "identity": "FM-1_24",
   "options": {
-    "usb_audio": true,
+    "stream": true,
+    "usb_audio": false,
     "trs_midi": true,
     "midi_clock": true
   }
