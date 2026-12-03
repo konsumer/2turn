@@ -40,6 +40,8 @@ M-VAVE).
 
 2 TURN: `src/`, `firmware.json`, and its changes to the rest, by its authors, on [foma](https://github.com/konsumer/foma).
 
+`platform/src/usb_host.c` and the host part of `platform/hal/fm1_usb.h`: from [felucca-bsp](https://github.com/hugelton/felucca-bsp) (MPL-2.0), Adrien Tibi (Recursive Field Instruments) and Kerem Kilic (Ellic Studio). Its storage and role code is 2 TURN's, under MPL-2.0 too.
+
 ## Third-party material
 
 | What                                                                                      | Licence     | Where                                           |

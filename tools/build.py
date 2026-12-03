@@ -82,7 +82,13 @@ def tc_all(*cmds):
 
 # firmware.json "options": the platform's parts you can leave out (all in unless set false), as FOMA_* in fm1.h.
 # bluetooth (BLE MIDI) is off unless set true on "felucca" (platform/bt.c, the own stack), on unless set false on "mvave"
-OPTIONS = {"usb_audio": "FOMA_USB_AUDIO", "trs_midi": "FOMA_TRS_MIDI", "midi_clock": "FOMA_MIDI_CLOCK", "bluetooth": "FOMA_BLUETOOTH"}
+OPTIONS = {
+  "usb_audio": "FOMA_USB_AUDIO",
+  "trs_midi": "FOMA_TRS_MIDI",
+  "midi_clock": "FOMA_MIDI_CLOCK",
+  "bluetooth": "FOMA_BLUETOOTH",
+  "usb_host": "FOMA_USB_HOST",
+}
 # firmware.json "platform": what runs under your code on the FM-1
 #   felucca  Felucca's platform (the default): all source, Felucca's flash layout and updater, the USB rescue
 #   mvave    M-VAVE's FM1 SDK (platform/mvave, its binary library): Bluetooth, M-VAVE's layout and updater

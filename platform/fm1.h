@@ -25,6 +25,9 @@
 #ifndef FOMA_BLUETOOTH
 #define FOMA_BLUETOOTH 0 /* bluetooth: BLE MIDI, bt_*() / ble_*() (and audio from a phone: the "mvave" platform) */
 #endif
+#ifndef FOMA_USB_HOST
+#define FOMA_USB_HOST 0 /* usb_host: the FM-1 reads a USB stick: stick_*() */
+#endif
 /* FOMA_MVAVE: 1 when built on M-VAVE's FM1 SDK ("platform": "mvave" in firmware.json), else Felucca's platform */
 #ifndef FOMA_MVAVE
 #define FOMA_MVAVE 0
@@ -187,6 +190,20 @@ const int32_t *bt_audio_in(void); /* in audio(): this block from Bluetooth (as a
  * In audio(): this block's frames, L R L R ..., +-32767 (process it, record it, add it to out), or 0 when nothing
  * plays. The platform doesn't play it itself */
 const int32_t *audio_in(void);
+#endif
+
+#if FOMA_USB_HOST
+/* ---- a USB stick on the FM-1's port (usb_host). Straight on it (no hub), with its own power: the FM-1 gives none. The
+ * port is a device while a computer or fm1buddy is there, and looks for a stick otherwise, by itself. From loop() */
+enum { USB_NONE,     /* a device, no computer there */
+       USB_COMPUTER, /* a device, in use */
+       USB_LOOKING,  /* a host, no stick yet */
+       USB_STICK };  /* a stick that can be read */
+int usb_role(void);
+const char *stick_name(void);
+uint32_t stick_blocks(void);                          /* 512 bytes each */
+int stick_read(uint32_t block, uint32_t n, void *to); /* 1..128 blocks, to on a multiple of 4; 0 ok. Waits for it */
+int stick_error(void);                                /* the last failure, 0 none (usb_host.c) */
 #endif
 
 /* ---- settings: up to SETTINGS_MAX bytes that survive power-off (three 4 KiB flash sectors, less a header). Saving stalls the sound for

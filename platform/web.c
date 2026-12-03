@@ -280,3 +280,11 @@ void web_render(uint32_t n) { /* n frames (<= 1024) into out_l / out_r */
     out_r[k] = ring[i + 1u];
   }
 }
+
+#if FOMA_USB_HOST /* no stick in the emulator yet */
+int usb_role(void) { return USB_NONE; }
+const char *stick_name(void) { return ""; }
+uint32_t stick_blocks(void) { return 0; }
+int stick_read(uint32_t block, uint32_t n, void *to) { return (void)block, (void)n, (void)to, -1; }
+int stick_error(void) { return 0; }
+#endif

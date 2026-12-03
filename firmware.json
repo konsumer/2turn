@@ -3,7 +3,8 @@
   "version": "0.1",
   "identity": "FM-1_24",
   "options": {
-    "usb_audio": true,
+    "usb_host": true,
+    "usb_audio": false,
     "trs_midi": true,
     "midi_clock": true
   }

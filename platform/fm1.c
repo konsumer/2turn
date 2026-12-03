@@ -55,6 +55,9 @@ static volatile uint8_t in_audio;   /* the audio interrupt is running */
 #define MIDI_RT(status, source) clock_in(status, source, fm1_ticks()) /* clock and transport: the helper's */
 #endif
 #include "usb.c"
+#if FOMA_USB_HOST
+#include "usb_host.c"
+#endif
 #if FOMA_TRS_MIDI
 #include "midi_uart.c"
 #endif
@@ -457,7 +460,11 @@ static void platform_poll(void) {
   static int32_t knob_avg = 512 * 16;
   int32_t a;
   fm1_wdt_feed();
+#if FOMA_USB_HOST
+  usb_role_task();
+#else
   usb_retry(fm1_ms);
+#endif
   ota_service();
   if (usb.ota_req) {
     usb.ota_req = 0;
